@@ -1,220 +1,173 @@
-const express = require('express');
-const { RouterOSAPI } = require('node-routeros');
+const express = require("express");
+const crypto = require("crypto");
+const http = require("http");
+const { WebSocketServer, WebSocket } = require("ws");
+const { createClient } = require("@supabase/supabase-js");
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
+app.use(express.static("public"));
 
-const HTML_PAGE = `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>لوحة إدارة الميكروتك</title>
-  <style>
-    * { box-sizing: border-box; font-family: Tahoma, Arial, sans-serif; }
-    body { margin: 0; background: #0f172a; color: #f8fafc; padding: 14px; }
-    .box { max-width: 960px; margin: auto; background: #1e293b; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
-    h1, h2 { margin: 0 0 12px; font-size: 18px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
-    input, button { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #334155; font-size: 14px; }
-    input { background: #0f172a; color: #fff; }
-    button { background: #2563eb; color: #fff; border: none; font-weight: bold; cursor: pointer; }
-    button.green { background: #16a34a; }
-    button.gray { background: #475569; }
-    .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px; }
-    .card-stat { background: #0f172a; padding: 14px; border-radius: 10px; text-align: center; }
-    .card-stat strong { display: block; font-size: 24px; color: #38bdf8; margin-top: 6px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
-    th, td { border: 1px solid #334155; padding: 8px; text-align: center; }
-    th { background: #0f172a; }
-    .voucher-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
-    .voucher { background: #fff; color: #0f172a; border: 2px dashed #0f172a; border-radius: 8px; padding: 10px; text-align: center; }
-    .msg { margin-top: 10px; font-size: 13px; color: #fde047; }
-    @media print {
-      body { background: #fff; color: #000; padding: 0; }
-      .no-print { display: none !important; }
-      .box { background: #fff; box-shadow: none; padding: 0; }
-      .voucher { break-inside: avoid; }
-    }
-  </style>
-</head>
-<body>
-  <div class="box no-print">
-    <h1>إدارة الميكروتك عن بُعد</h1>
-    <div class="grid">
-      <input id="host" placeholder="IP أو DDNS الراوتر" />
-      <input id="port" type="number" value="8728" placeholder="بورت API (8728)" />
-      <input id="user" placeholder="اسم المستخدم" />
-      <input id="password" type="password" placeholder="كلمة المرور" />
-    </div>
-    <div style="margin-top:10px" class="grid">
-      <button onclick="loadDashboard()">اتصال وتحديث البيانات</button>
-      <button class="gray" onclick="window.print()">طباعة الكروت</button>
-    </div>
-    <div id="msg" class="msg"></div>
-    <div class="stats">
-      <div class="card-stat">المتصلون النشطون<strong id="activeCount">0</strong></div>
-      <div class="card-stat">الأجهزة (DHCP)<strong id="leaseCount">0</strong></div>
-    </div>
-  </div>
+const PORT = process.env.PORT || 3000;
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  <div class="box no-print">
-    <h2>توليد كروت هوت سبوت</h2>
-    <div class="grid">
-      <input id="prefix" value="ms-" placeholder="بادئة الكرت" />
-      <input id="count" type="number" value="5" min="1" max="50" placeholder="العدد" />
-      <input id="profile" value="default" placeholder="اسم الباقة (Profile)" />
-      <button class="green" onclick="generateCards()">إنشاء الكروت</button>
-    </div>
-    <div id="vouchers" class="voucher-grid"></div>
-  </div>
+if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) {
+  console.error("Missing Supabase environment variables. See .env.example and README.md");
+  process.exit(1);
+}
 
-  <div class="box no-print">
-    <h2>المتصلون النشطون</h2>
-    <table>
-      <thead><tr><th>المستخدم</th><th>IP</th><th>MAC</th><th>المدة</th></tr></thead>
-      <tbody id="activeBody"></tbody>
-    </table>
-  </div>
-
-  <div class="box no-print">
-    <h2>الأجهزة المتصلة (DHCP Leases)</h2>
-    <table>
-      <thead><tr><th>الاسم</th><th>IP</th><th>MAC</th><th>الحالة</th></tr></thead>
-      <tbody id="leaseBody"></tbody>
-    </table>
-  </div>
-
-  <script>
-    function authData() {
-      return {
-        host: document.getElementById('host').value.trim(),
-        port: Number(document.getElementById('port').value || 8728),
-        user: document.getElementById('user').value.trim(),
-        password: document.getElementById('password').value
-      };
-    }
-
-    async function loadDashboard() {
-      const msg = document.getElementById('msg');
-      msg.textContent = 'جاري الاتصال بالراوتر...';
-      try {
-        const res = await fetch('/api/dashboard', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(authData())
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'فشل الاتصال');
-
-        document.getElementById('activeCount').textContent = data.active.length;
-        document.getElementById('leaseCount').textContent = data.leases.length;
-
-        document.getElementById('activeBody').innerHTML = data.active.map(u =>
-          \`<tr><td>\${u.user || ''}</td><td>\${u.address || ''}</td><td>\${u['mac-address'] || ''}</td><td>\${u.uptime || ''}</td></tr>\`
-        ).join('') || '<tr><td colspan="4">لا يوجد متصلون</td></tr>';
-
-        document.getElementById('leaseBody').innerHTML = data.leases.map(l =>
-          \`<tr><td>\${l['host-name'] || '-'}</td><td>\${l.address || ''}</td><td>\${l['mac-address'] || ''}</td><td>\${l.status || ''}</td></tr>\`
-        ).join('') || '<tr><td colspan="4">لا توجد أجهزة</td></tr>';
-
-        msg.textContent = 'تم الاتصال وتحديث البيانات بنجاح.';
-      } catch (e) {
-        msg.textContent = 'خطأ: ' + e.message;
-      }
-    }
-
-    async function generateCards() {
-      const msg = document.getElementById('msg');
-      msg.textContent = 'جاري إنشاء الكروت في الميكروتك...';
-      try {
-        const res = await fetch('/api/cards', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...authData(),
-            prefix: document.getElementById('prefix').value.trim() || 'c-',
-            count: Number(document.getElementById('count').value || 1),
-            profile: document.getElementById('profile').value.trim() || 'default'
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'فشل إنشاء الكروت');
-
-        const box = document.getElementById('vouchers');
-        box.innerHTML = data.cards.map(c =>
-          \`<div class="voucher"><strong>\${c.code}</strong><div>الباقة: \${c.profile}</div></div>\`
-        ).join('') + box.innerHTML;
-
-        msg.textContent = 'تم إنشاء ' + data.cards.length + ' كروت بنجاح.';
-      } catch (e) {
-        msg.textContent = 'خطأ: ' + e.message;
-      }
-    }
-  </script>
-</body>
-</html>`;
-
-app.get('/', (req, res) => {
-  res.type('html').send(HTML_PAGE);
+const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false }
+});
+const authClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false }
 });
 
-async function withRouter(creds, fn) {
-  if (!creds.host || !creds.user) {
-    throw new Error('أدخل IP الراوتر واسم المستخدم');
-  }
-  const api = new RouterOSAPI({
-    host: creds.host,
-    port: creds.port || 8728,
-    user: creds.user,
-    password: creds.password || '',
-    timeout: 8
-  });
-  await api.connect();
+const agents = new Map();       // device id -> websocket
+const pending = new Map();      // request id -> resolver
+
+const sha256 = value => crypto.createHash("sha256").update(value).digest("hex");
+const randomToken = () => crypto.randomBytes(32).toString("base64url");
+
+async function requireUser(req, res, next) {
   try {
-    return await fn(api);
-  } finally {
-    await api.close();
+    const header = req.headers.authorization || "";
+    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    if (!token) return res.status(401).json({ error: "سجّل الدخول أولاً." });
+    const { data, error } = await authClient.auth.getUser(token);
+    if (error || !data.user) return res.status(401).json({ error: "جلسة الدخول غير صالحة." });
+    req.user = data.user;
+    next();
+  } catch {
+    res.status(401).json({ error: "تعذر التحقق من الحساب." });
   }
 }
 
-app.post('/api/dashboard', async (req, res) => {
-  try {
-    const result = await withRouter(req.body, async (api) => {
-      const active = await api.write('/ip/hotspot/active/print');
-      const leases = await api.write('/ip/dhcp-server/lease/print');
-      return { active, leases };
+async function ownedDevice(userId, deviceId) {
+  const { data, error } = await admin.from("devices")
+    .select("id, owner_id, name, agent_key_hash, created_at")
+    .eq("id", deviceId).eq("owner_id", userId).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+function askAgent(deviceId, action, payload = {}) {
+  const ws = agents.get(deviceId);
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    throw new Error("وكيل الاتصال غير متصل. شغّل agent داخل شبكة الراوتر أولاً.");
+  }
+  const id = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("انتهت مهلة الرد من جهاز الشبكة."));
+    }, 15000);
+    pending.set(id, result => {
+      clearTimeout(timer);
+      if (result.error) reject(new Error(result.error));
+      else resolve(result.data);
     });
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    ws.send(JSON.stringify({ type: "command", id, action, payload }));
+  });
+}
+
+app.get("/config.js", (_req, res) => {
+  res.type("application/javascript").send(
+    `window.APP_CONFIG=${JSON.stringify({ supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY })};`
+  );
+});
+
+app.get("/api/health", (_req, res) => res.json({ ok: true, service: "mikrotik-manager" }));
+
+app.get("/api/devices", requireUser, async (req, res) => {
+  const { data, error } = await admin.from("devices")
+    .select("id,name,created_at").eq("owner_id", req.user.id).order("created_at", { ascending: false });
+  if (error) return res.status(500).json({ error: "تعذر قراءة الأجهزة." });
+  res.json((data || []).map(d => ({ ...d, agentOnline: agents.has(d.id) })));
+});
+
+app.post("/api/devices", requireUser, async (req, res) => {
+  try {
+    const name = String(req.body.name || "").trim().slice(0, 80);
+    if (!name) return res.status(400).json({ error: "اكتب اسم الجهاز." });
+    const id = crypto.randomUUID();
+    const key = randomToken();
+    const { error } = await admin.from("devices").insert({
+      id, owner_id: req.user.id, name, agent_key_hash: sha256(key)
+    });
+    if (error) return res.status(500).json({ error: "تعذر إنشاء الجهاز. تأكد من تنفيذ schema.sql." });
+    // Show this key once only. The database stores only its SHA-256 hash.
+    res.status(201).json({ id, name, agentKey: key, warning: "انسخ مفتاح الوكيل الآن؛ لن يظهر مرة أخرى." });
+  } catch {
+    res.status(500).json({ error: "حدث خطأ أثناء إضافة الجهاز." });
   }
 });
 
-app.post('/api/cards', async (req, res) => {
+app.get("/api/devices/:id/dashboard", requireUser, async (req, res) => {
   try {
-    const count = Math.min(Math.max(Number(req.body.count || 1), 1), 50);
-    const prefix = req.body.prefix || 'c-';
-    const profile = req.body.profile || 'default';
-    const cards = [];
-
-    await withRouter(req.body, async (api) => {
-      for (let i = 0; i < count; i++) {
-        const code = prefix + Math.floor(100000 + Math.random() * 900000);
-        await api.write('/ip/hotspot/user/add', [
-          '=name=' + code,
-          '=password=' + code,
-          '=profile=' + profile
-        ]);
-        cards.push({ code, profile });
-      }
-    });
-
-    res.json({ cards });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    const device = await ownedDevice(req.user.id, req.params.id);
+    if (!device) return res.status(404).json({ error: "الجهاز غير موجود في حسابك." });
+    const data = await askAgent(device.id, "dashboard");
+    res.json(data);
+  } catch (e) {
+    res.status(502).json({ error: e.message });
   }
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log('Server running on port ' + PORT));
+app.post("/api/devices/:id/cards", requireUser, async (req, res) => {
+  try {
+    const device = await ownedDevice(req.user.id, req.params.id);
+    if (!device) return res.status(404).json({ error: "الجهاز غير موجود في حسابك." });
+    const count = Math.max(1, Math.min(100, Number(req.body.count) || 1));
+    const prefix = String(req.body.prefix || "mm-").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "mm-";
+    const profile = String(req.body.profile || "default").slice(0, 64);
+    const data = await askAgent(device.id, "create-cards", { count, prefix, profile });
+    res.json(data);
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  if (url.pathname !== "/agent") return socket.destroy();
+  wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req, url));
+});
+
+wss.on("connection", async (ws, _req, url) => {
+  const deviceId = url.searchParams.get("device_id") || "";
+  const key = url.searchParams.get("key") || "";
+  if (!deviceId || !key || key.length < 30) return ws.close(1008, "Invalid credentials");
+
+  const { data: device, error } = await admin.from("devices")
+    .select("id,agent_key_hash").eq("id", deviceId).maybeSingle();
+
+  if (error || !device || !crypto.timingSafeEqual(
+    Buffer.from(device.agent_key_hash || "", "hex"),
+    Buffer.from(sha256(key), "hex")
+  )) return ws.close(1008, "Unauthorized agent");
+
+  const old = agents.get(deviceId);
+  if (old && old !== ws) old.close(1000, "Replaced by newer agent");
+  agents.set(deviceId, ws);
+
+  ws.on("message", raw => {
+    try {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type !== "result" || !msg.id || !pending.has(msg.id)) return;
+      const done = pending.get(msg.id);
+      pending.delete(msg.id);
+      done(msg);
+    } catch {}
+  });
+  ws.on("close", () => {
+    if (agents.get(deviceId) === ws) agents.delete(deviceId);
+  });
+});
+
+server.listen(PORT, () => console.log(`MikroTik Manager listening on ${PORT}`));
