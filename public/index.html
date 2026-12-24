@@ -1,1 +1,100 @@
 
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>إدارة الميكروتك</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+    .card { max-width: 640px; margin: auto; background: #1e293b; border-radius: 12px; padding: 16px; }
+    input, select, button { width: 100%; padding: 10px; margin: 6px 0; border-radius: 8px; border: 1px solid #334155; box-sizing: border-box; font-size: 15px; }
+    input, select { background: #0f172a; color: #fff; }
+    button { background: #2563eb; color: #fff; border: none; font-weight: bold; cursor: pointer; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    pre { background: #020617; padding: 12px; border-radius: 8px; overflow: auto; font-size: 13px; }
+    .voucher { border: 1px dashed #94a3b8; padding: 10px; border-radius: 8px; margin-top: 10px; background: #fff; color: #0f172a; }
+    @media print { .no-print { display: none; } body { background: #fff; } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 class="no-print">لوحة إدارة الميكروتك</h2>
+    <div class="no-print">
+      <input id="deviceId" placeholder="معرف الجهاز / الوكيل (مثال: router-1)" />
+      <div class="row">
+        <input id="host" value="172.16.0.1" placeholder="الآيبي المحلي" />
+        <input id="port" value="8728" placeholder="بورت API" />
+      </div>
+      <div class="row">
+        <input id="user" placeholder="اسم مستخدم API" />
+        <input id="password" type="password" placeholder="كلمة المرور" />
+      </div>
+      <div class="row">
+        <button onclick="checkDevices()">فحص الوكيل</button>
+        <button onclick="loadActive()">المتصلون النشطون</button>
+      </div>
+      <hr style="border-color:#334155; margin:14px 0" />
+      <div class="row">
+        <input id="username" placeholder="اسم الكرت" />
+        <input id="profile" value="default" placeholder="البروفايل" />
+      </div>
+      <div class="row">
+        <button onclick="createVoucher()">إنشاء كرت</button>
+        <button onclick="window.print()">طباعة الكرت</button>
+      </div>
+    </div>
+
+    <div id="printBox" class="voucher" style="display:none"></div>
+    <pre id="out">جاهز...</pre>
+  </div>
+
+  <script>
+    const out = document.getElementById("out");
+    const val = (id) => document.getElementById(id).value.trim();
+
+    function payload() {
+      return {
+        deviceId: val("deviceId"),
+        host: val("host") || "172.16.0.1",
+        port: Number(val("port") || 8728),
+        user: val("user"),
+        password: document.getElementById("password").value
+      };
+    }
+
+    async function checkDevices() {
+      const r = await fetch("/api/devices");
+      out.textContent = JSON.stringify(await r.json(), null, 2);
+    }
+
+    async function loadActive() {
+      out.textContent = "جاري الجلب...";
+      const r = await fetch("/api/active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload())
+      });
+      out.textContent = JSON.stringify(await r.json(), null, 2);
+    }
+
+    async function createVoucher() {
+      const username = val("username") || ("u" + Math.floor(100000 + Math.random() * 900000));
+      document.getElementById("username").value = username;
+      const body = { ...payload(), username, voucherPassword: username, profile: val("profile") || "default" };
+      const r = await fetch("/api/voucher", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await r.json();
+      out.textContent = JSON.stringify(data, null, 2);
+      if (data.ok) {
+        const box = document.getElementById("printBox");
+        box.style.display = "block";
+        box.innerHTML = `<strong>كرت دخول</strong><br>المستخدم: ${username}<br>الرمز: ${username}<br>البروفايل: ${body.profile}`;
+      }
+    }
+  </script>
+</body>
+</html>
